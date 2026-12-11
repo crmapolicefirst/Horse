@@ -72,7 +72,7 @@
   <header>
     <h1>🏇 ศึกม้าซิ่ง</h1>
     <span id="phaseTag"></span>
-    <button id="btnSound" type="button">🔊 เสียงเปิด</button>
+    <button id="btnSound" type="button">🎵 กดเปิดเพลง</button>
     <button id="btnNew">🎲 สุ่มม้าและสถานะรอบใหม่</button>
     <button id="btnLock">🔒 ปิดรับทายผล</button>
     <button id="btnStart">🚩 ปล่อยตัวม้า (Start Race)</button>
@@ -207,7 +207,7 @@ function planRace(horses,order){
 
 /* ============ เสียง (สังเคราะห์ในเบราว์เซอร์ ไม่ต้องใช้ไฟล์เสียง) ============ */
 const Sound = (()=>{
-  let ac=null, out=null, noise=null, crowd=null, hooves=null, muted=false;
+  let ac=null, out=null, noise=null, crowd=null, hooves=null, muted=false, song=null;
   // เบราว์เซอร์ยอมให้มีเสียงหลังผู้ใช้กดปุ่มแล้วเท่านั้น จึงเรียก unlock() จากปุ่ม
   function unlock(){
     const AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
@@ -218,16 +218,16 @@ const Sound = (()=>{
     }
     if(ac.state==='suspended') ac.resume();
   }
-  function env(node,at,dur,vol){
+  function env(node,at,dur,vol,dest=out){
     const g=ac.createGain(); g.gain.setValueAtTime(0.0001,at);
     g.gain.exponentialRampToValueAtTime(vol,at+0.01);
     g.gain.exponentialRampToValueAtTime(0.0001,at+dur);
-    node.connect(g); g.connect(out);
+    node.connect(g); g.connect(dest);
   }
-  function tone(freq,delay,dur,type='square',vol=0.15){
+  function tone(freq,delay,dur,type='square',vol=0.15,dest=out){
     if(!ac) return;
     const o=ac.createOscillator(), at=ac.currentTime+delay; o.type=type; o.frequency.value=freq;
-    env(o,at,dur,vol); o.start(at); o.stop(at+dur+0.05);
+    env(o,at,dur,vol,dest); o.start(at); o.stop(at+dur+0.05);
   }
   function filtered(freq,q){
     const src=ac.createBufferSource(), f=ac.createBiquadFilter(); src.buffer=noise;
@@ -241,8 +241,43 @@ const Sound = (()=>{
     if(hooves){ clearInterval(hooves); hooves=null; }
     if(crowd){ crowd.g.gain.setTargetAtTime(0,ac.currentTime,0.6); crowd.src.stop(ac.currentTime+3); crowd=null; }
   }
+  // เพลงรอระหว่างทายผล: ทำนองสนุกๆ 4 ห้อง วนไปเรื่อยๆ
+  const TUNE=[[72,76,79,76,81,79,76,72],[74,77,81,77,83,81,77,74],[76,79,84,79,81,79,76,72],[74,76,77,79,83,79,74,0]];
+  const BASS=[48,50,45,43], hz=m=>440*Math.pow(2,(m-69)/12), STEP=0.21;
+  function music(on){
+    if(!ac) return;
+    if(!on){ if(song){ clearInterval(song.timer); song.g.disconnect(); song=null; } return; }
+    if(song) return;
+    const g=ac.createGain(); g.connect(out);
+    let bar=0;
+    const play=()=>{
+      const k=bar++%4;
+      TUNE[k].forEach((m,i)=>{ if(m) tone(hz(m),i*STEP,0.19,'triangle',0.13,g); });
+      [0,2,4,6].forEach((i,j)=>tone(hz(BASS[k]+(j%2?7:0)),i*STEP,0.25,'square',0.05,g));
+    };
+    play(); song={g,timer:setInterval(play,STEP*8*1000)};
+  }
+  // มือถือ: เสียงเฮเมื่อทายถูก / เสียงแป้กเมื่อทายผิด
+  function say(words,pitch,rate){
+    if(muted||!window.speechSynthesis) return;
+    const u=new SpeechSynthesisUtterance(words); u.lang='th-TH'; u.pitch=pitch; u.rate=rate;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  }
+  function cheer(){
+    if(!ac) return; unlock();
+    const {src,f}=filtered(1500,0.7), at=ac.currentTime;
+    env(f,at,1.8,0.5); src.start(at); src.stop(at+1.9);
+    [523,659,784,1047,1319].forEach((n,i)=>tone(n,i*0.1,i===4?0.8:0.2,'triangle',0.3));
+    say('เย้ ทายถูกแล้ว',1.4,1.1);
+  }
+  function fail(){
+    if(!ac) return; unlock();
+    [[311,0,.35],[294,.4,.35],[277,.8,.35],[220,1.2,1.1]].forEach(([n,d,len])=>tone(n,d,len,'sawtooth',0.2));
+    say('ว้า แย่จัง',0.7,0.9);
+  }
   return {
-    unlock,
+    unlock, music, cheer, fail,
+    ready:()=>!!ac,
     toggle(){ muted=!muted; unlock(); if(out) out.gain.value=muted?0:1; return muted; },
     beep(){ tone(520,0,0.2); },
     go(){ [523,659,784].forEach((f,i)=>tone(f,i*0.12,0.18)); tone(1047,0.36,0.5); },
@@ -293,7 +328,7 @@ function startHost(){
             winners:S.winner?winnersOf():[], you:{name:p.name,pick:p.pick,score:p.score}};
   }
   function send(pid){ const c=conns.get(pid); if(c&&c.open) c.send(stateFor(pid)); }
-  function sync(){ persist(); render(); conns.forEach((c,pid)=>send(pid)); }
+  function sync(){ persist(); render(); Sound.music(S.phase==='betting'||S.phase==='locked'); conns.forEach((c,pid)=>send(pid)); }
 
   function render(){
     const label={betting:'🟢 เปิดรับทายผล',locked:'🔒 ปิดรับแล้ว',countdown:'⏱️ เตรียมตัว',racing:'🏁 กำลังแข่ง!',finished:'🏆 จบการแข่งขัน'};
@@ -372,7 +407,16 @@ function startHost(){
 
   /* ---------- ปุ่ม ---------- */
   $('btnNew').onclick=()=>{ Sound.unlock(); newRound(); };
-  $('btnSound').onclick=()=>{ $('btnSound').textContent=Sound.toggle()?'🔇 เสียงปิด':'🔊 เสียงเปิด'; };
+  const lobbyMusic=()=>Sound.music(S.phase==='betting'||S.phase==='locked');
+  const soundLabel=muted=>$('btnSound').textContent=muted?'🔇 เสียงปิด':'🔊 เสียงเปิด';
+  let muted=false;
+  // กดตรงไหนบนจอหลักครั้งแรกก็เริ่มเพลง (เบราว์เซอร์ไม่ยอมให้เล่นเองก่อนมีการกด)
+  const wake=()=>{ Sound.unlock(); if(Sound.ready()){ soundLabel(muted); lobbyMusic(); } };
+  document.addEventListener('click',e=>{ if(e.target.id!=='btnSound') wake(); });
+  $('btnSound').onclick=()=>{
+    if(!Sound.ready()){ wake(); return; }
+    muted=Sound.toggle(); soundLabel(muted);
+  };
   $('btnLock').onclick=()=>{ Sound.unlock(); if(S.phase==='betting'){ S.phase='locked'; sync(); } };
   $('btnStart').onclick=()=>{
     if(S.phase!=='locked') return;
@@ -590,8 +634,11 @@ function startPlayer(room){
       el('p','',`ผู้ชนะ: เบอร์ ${h.num} ${h.name}`),
       el('p','',`คะแนนสะสมของคุณ: ${S.you.score}`), close);
     box.hidden=false;
+    if(win) Sound.cheer(); else if(pick) Sound.fail();
     if(navigator.vibrate) navigator.vibrate(win?[100,60,100,60,300]:300);
   }
+  // ปลดล็อกเสียงบนมือถือเมื่อผู้เล่นแตะจอ
+  document.addEventListener('click',()=>Sound.unlock());
   connect();
 }
 
